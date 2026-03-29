@@ -4,6 +4,8 @@ type IceServerConfig = {
   credential?: string;
 };
 
+type SignalingProvider = "socketio" | "supabase";
+
 function splitCsv(value: string | undefined) {
   return (value || "")
     .split(",")
@@ -13,6 +15,28 @@ function splitCsv(value: string | undefined) {
 
 export function getSignalingUrl() {
   return process.env.NEXT_PUBLIC_SIGNALING_URL || undefined;
+}
+
+export function getSignalingProvider(): SignalingProvider {
+  const provider = process.env.NEXT_PUBLIC_SIGNALING_PROVIDER;
+
+  if (provider === "supabase") {
+    return "supabase";
+  }
+
+  return "socketio";
+}
+
+export function getSupabaseConfig() {
+  return {
+    url: process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || "",
+    anonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || "",
+    channelPrefix: process.env.NEXT_PUBLIC_SUPABASE_CHANNEL_PREFIX?.trim() || "minechat",
+    maxRoomSize: Number.parseInt(
+      process.env.NEXT_PUBLIC_SUPABASE_MAX_ROOM_SIZE || "5",
+      10
+    )
+  };
 }
 
 export function getIceServers(): IceServerConfig[] {
@@ -39,4 +63,3 @@ export function getIceServers(): IceServerConfig[] {
 
   return servers;
 }
-

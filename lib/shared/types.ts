@@ -71,3 +71,11 @@ export type TransferProgress = {
   direction: "upload" | "download";
 };
 
+export type RtcSignalEnvelope = {
+  fromId: string;
+  signal: unknown;
+};
+
+export type RoomErrorEvent = {
+  message: string;
+};

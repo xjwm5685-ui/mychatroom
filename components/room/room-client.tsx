@@ -1,6 +1,6 @@
 "use client";
 
-import Peer from "simple-peer";
+import Peer, { type SignalData } from "simple-peer";
 import { useRouter } from "next/navigation";
 import {
   useEffect,
@@ -10,7 +10,6 @@ import {
   type ChangeEvent,
   type FormEvent
 } from "react";
-import { io, type Socket } from "socket.io-client";
 
 import { MCButton } from "@/components/ui/mc-button";
 import { MCInput } from "@/components/ui/mc-input";
@@ -24,7 +23,8 @@ import {
   encryptBytes,
   encryptText
 } from "@/lib/client/crypto";
-import { getIceServers, getSignalingUrl } from "@/lib/client/runtime-config";
+import { getIceServers } from "@/lib/client/runtime-config";
+import { createSignalingClient, type SignalingClient } from "@/lib/client/signaling";
 import { formatClock, randomId } from "@/lib/utils";
 import type {
   EncryptedChatMessage,
@@ -134,7 +134,7 @@ export function RoomClient({ roomId }: { roomId: string }) {
     }>
   >([]);
 
-  const socketRef = useRef<Socket | null>(null);
+  const signalingRef = useRef<SignalingClient | null>(null);
   const peersRef = useRef<Map<string, Peer.Instance>>(new Map());
   const roomKeyRef = useRef<CryptoKey | null>(null);
   const sendQueueRef = useRef<Map<string, SendQueueItem>>(new Map());
@@ -183,7 +183,7 @@ export function RoomClient({ roomId }: { roomId: string }) {
     });
 
     peer.on("signal", (signal) => {
-      socketRef.current?.emit("rtc:signal", {
+      signalingRef.current?.emitRtcSignal({
         targetId,
         signal
       });
@@ -203,6 +203,17 @@ export function RoomClient({ roomId }: { roomId: string }) {
 
     peersRef.current.set(targetId, peer);
     return peer;
+  };
+
+  const destroyPeer = (targetId: string) => {
+    const peer = peersRef.current.get(targetId);
+
+    if (!peer) {
+      return;
+    }
+
+    peer.destroy();
+    peersRef.current.delete(targetId);
   };
 
   const handlePeerData = async (fromId: string, raw: Uint8Array | Buffer | string) => {
@@ -363,26 +374,25 @@ export function RoomClient({ roomId }: { roomId: string }) {
           return;
         }
 
-        const socket = io(getSignalingUrl(), {
-          path: "/socket.io",
-          transports: ["websocket"]
-        });
+        const signaling = createSignalingClient();
+        signalingRef.current = signaling;
 
-        socketRef.current = socket;
-
-        socket.on("connect", () => {
-          selfIdRef.current = socket.id || "";
-          setConnected(true);
-          setRuntimeError("");
-
-          socket.emit(
-            "room:join",
-            {
-              nickname: session.nickname,
-              roomId: session.roomId,
-              password: session.password
+        await signaling.connect(
+          {
+            nickname: session.nickname,
+            roomId: session.roomId,
+            password: session.password
+          },
+          {
+            onConnected: (selfId) => {
+              selfIdRef.current = selfId;
+              setConnected(true);
+              setRuntimeError("");
             },
-            (ack: JoinRoomAck) => {
+            onDisconnected: () => {
+              setConnected(false);
+            },
+            onJoinAck: (ack: JoinRoomAck) => {
               if (!ack.ok) {
                 setBootError(ack.error);
                 return;
@@ -396,127 +406,112 @@ export function RoomClient({ roomId }: { roomId: string }) {
                 .forEach((member) => {
                   ensurePeer(member.socketId, shouldInitiate(ack.self.socketId, member.socketId));
                 });
-            }
-          );
-        });
+            },
+            onRoomError: (event) => {
+              setRuntimeError(event.message || "房间服务返回了一个错误。");
+            },
+            onRoomState: (room) => {
+              setMembers(room?.members ?? []);
+            },
+            onPeerJoined: (member) => {
+              setMembers((current) => {
+                if (current.some((item) => item.socketId === member.socketId)) {
+                  return current;
+                }
 
-        socket.on("disconnect", () => {
-          setConnected(false);
-        });
+                return [...current, member];
+              });
 
-        socket.on("room:error", (payload: { message?: string }) => {
-          setRuntimeError(payload?.message || "房间服务返回了一个错误。");
-        });
-
-        socket.on("room:state", (nextRoom: { members: RoomMember[] } | null) => {
-          setMembers(nextRoom?.members ?? []);
-        });
-
-        socket.on("peer:joined", (member: RoomMember) => {
-          setMembers((current) => {
-            if (current.some((item) => item.socketId === member.socketId)) {
-              return current;
-            }
-
-            return [...current, member];
-          });
-
-          if (socket.id) {
-            ensurePeer(member.socketId, shouldInitiate(socket.id, member.socketId));
-          }
-        });
-
-        socket.on("peer:left", ({ socketId }: { socketId: string }) => {
-          const peer = peersRef.current.get(socketId);
-
-          if (peer) {
-            peer.destroy();
-            peersRef.current.delete(socketId);
-          }
-
-          setMembers((current) => current.filter((member) => member.socketId !== socketId));
-        });
-
-        socket.on("chat:recv", async (payload: EncryptedChatMessage) => {
-          if (!roomKeyRef.current) {
-            return;
-          }
-
-          try {
-            const text = await decryptText(roomKeyRef.current, payload);
-
-            setMessages((current) => [
-              ...current,
-              {
-                id: randomId("msg"),
-                senderId: payload.senderId,
-                senderName: payload.senderName,
-                sentAt: payload.sentAt,
-                text,
-                self: false
+              if (selfIdRef.current) {
+                ensurePeer(
+                  member.socketId,
+                  shouldInitiate(selfIdRef.current, member.socketId)
+                );
               }
-            ]);
-          } catch {
-            setRuntimeError("有一条消息无法解密。");
-          }
-        });
-
-        socket.on("rtc:signal", ({ fromId, signal }) => {
-          const peer = ensurePeer(fromId, shouldInitiate(selfIdRef.current, fromId));
-          peer.signal(signal);
-        });
-
-        socket.on("file:announce", async (payload: FileAnnouncement) => {
-          if (!roomKeyRef.current) {
-            return;
-          }
-
-          try {
-            const meta = JSON.parse(await decryptText(roomKeyRef.current, payload.meta)) as {
-              fileName: string;
-              size: number;
-              mimeType: string;
-            };
-
-            setIncomingOffers((current) => [
-              ...current,
-              {
-                transferId: payload.transferId,
-                fromId: payload.fromId,
-                fromName: payload.fromName,
-                fileName: meta.fileName,
-                size: meta.size,
-                mimeType: meta.mimeType
+            },
+            onPeerLeft: ({ socketId }) => {
+              destroyPeer(socketId);
+              setMembers((current) => current.filter((member) => member.socketId !== socketId));
+            },
+            onChatReceived: async (payload: EncryptedChatMessage) => {
+              if (!roomKeyRef.current) {
+                return;
               }
-            ]);
-          } catch {
-            setRuntimeError("收到一个无法解密的文件请求。");
-          }
-        });
 
-        socket.on(
-          "file:response",
-          async (payload: FileOfferResponse & { fromId: string; fromName: string }) => {
-            if (payload.accepted) {
-              const queued = sendQueueRef.current.get(payload.transferId);
+              try {
+                const text = await decryptText(roomKeyRef.current, payload);
 
-              if (queued) {
-                await sendFileToPeer(payload.fromId, queued.transferId, queued.file);
+                setMessages((current) => [
+                  ...current,
+                  {
+                    id: randomId("msg"),
+                    senderId: payload.senderId,
+                    senderName: payload.senderName,
+                    sentAt: payload.sentAt,
+                    text,
+                    self: false
+                  }
+                ]);
+              } catch {
+                setRuntimeError("有一条消息无法解密。");
               }
-              return;
+            },
+            onRtcSignal: ({ fromId, signal }) => {
+              const peer = ensurePeer(fromId, shouldInitiate(selfIdRef.current, fromId));
+              peer.signal(signal as SignalData);
+            },
+            onFileAnnouncement: async (payload: FileAnnouncement) => {
+              if (!roomKeyRef.current) {
+                return;
+              }
+
+              try {
+                const meta = JSON.parse(await decryptText(roomKeyRef.current, payload.meta)) as {
+                  fileName: string;
+                  size: number;
+                  mimeType: string;
+                };
+
+                setIncomingOffers((current) => [
+                  ...current,
+                  {
+                    transferId: payload.transferId,
+                    fromId: payload.fromId,
+                    fromName: payload.fromName,
+                    fileName: meta.fileName,
+                    size: meta.size,
+                    mimeType: meta.mimeType
+                  }
+                ]);
+              } catch {
+                setRuntimeError("收到一个无法解密的文件请求。");
+              }
+            },
+            onFileResponse: async (payload) => {
+              if (payload.accepted) {
+                const queued = sendQueueRef.current.get(payload.transferId);
+
+                if (queued) {
+                  await sendFileToPeer(payload.fromId, queued.transferId, queued.file);
+                }
+                return;
+              }
+
+              setTransfers((current) =>
+                current.map((item) =>
+                  item.transferId === payload.transferId &&
+                  item.recipientLabel === payload.fromName
+                    ? { ...item, status: "rejected" }
+                    : item
+                )
+              );
             }
-
-            setTransfers((current) =>
-              current.map((item) =>
-                item.transferId === payload.transferId && item.recipientLabel === payload.fromName
-                  ? { ...item, status: "rejected" }
-                  : item
-              )
-            );
           }
         );
-      } catch {
-        setBootError("房间密钥初始化失败。");
+      } catch (error) {
+        setBootError(
+          error instanceof Error ? error.message : "房间信令初始化失败。"
+        );
       }
     };
 
@@ -524,8 +519,8 @@ export function RoomClient({ roomId }: { roomId: string }) {
 
     return () => {
       cancelled = true;
-      socketRef.current?.disconnect();
-      socketRef.current = null;
+      signalingRef.current?.disconnect();
+      signalingRef.current = null;
       peersRef.current.forEach((peer) => peer.destroy());
       peersRef.current.clear();
       downloadsRef.current.forEach((href) => URL.revokeObjectURL(href));
@@ -536,7 +531,7 @@ export function RoomClient({ roomId }: { roomId: string }) {
   const sendMessage = async (event: FormEvent) => {
     event.preventDefault();
 
-    if (!draft.trim() || !roomKeyRef.current || !socketRef.current) {
+    if (!draft.trim() || !roomKeyRef.current || !signalingRef.current) {
       return;
     }
 
@@ -544,7 +539,7 @@ export function RoomClient({ roomId }: { roomId: string }) {
     const text = draft.trim();
     const encrypted = await encryptText(roomKeyRef.current, text);
 
-    socketRef.current.emit("chat:send", {
+    signalingRef.current.emitChat({
       ...encrypted,
       sentAt
     });
@@ -566,7 +561,7 @@ export function RoomClient({ roomId }: { roomId: string }) {
   const handleFilePick = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
 
-    if (!file || !roomKeyRef.current || !socketRef.current) {
+    if (!file || !roomKeyRef.current || !signalingRef.current) {
       return;
     }
 
@@ -608,9 +603,12 @@ export function RoomClient({ roomId }: { roomId: string }) {
       });
     });
 
-    socketRef.current.emit("file:announce", {
+    signalingRef.current.emitFileAnnouncement({
       transferId,
-      meta
+      meta: {
+        ...meta,
+        sentAt: Date.now()
+      }
     });
 
     event.target.value = "";
@@ -619,11 +617,11 @@ export function RoomClient({ roomId }: { roomId: string }) {
   const respondToOffer = (accepted: boolean) => {
     const offer = activeOffer;
 
-    if (!offer || !socketRef.current) {
+    if (!offer || !signalingRef.current) {
       return;
     }
 
-    socketRef.current.emit("file:response", {
+    signalingRef.current.emitFileResponse({
       targetId: offer.fromId,
       transferId: offer.transferId,
       accepted
@@ -653,15 +651,17 @@ export function RoomClient({ roomId }: { roomId: string }) {
   };
 
   const leaveRoom = () => {
-    socketRef.current?.emit("room:leave");
-    socketRef.current?.disconnect();
+    signalingRef.current?.leaveRoom();
+    signalingRef.current?.disconnect();
     router.push("/");
   };
 
   if (bootError) {
     return (
       <MCPanel className="mx-auto max-w-2xl">
-        <p className="font-pixel text-xs uppercase tracking-[0.18em] text-[#ffd88b]">MineChat Error</p>
+        <p className="font-pixel text-xs uppercase tracking-[0.18em] text-[#ffd88b]">
+          MineChat Error
+        </p>
         <p className="mt-4 font-body text-2xl text-[#fff0cb]">{bootError}</p>
         <div className="mt-6">
           <MCButton variant="grass" onClick={() => router.push("/")}>

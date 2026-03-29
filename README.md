@@ -16,6 +16,7 @@ MineChat 是一个 Minecraft 像素风的小型加密聊天室，支持房间密
 
 ```env
 NEXT_PUBLIC_APP_URL=http://localhost:3000
+NEXT_PUBLIC_SIGNALING_PROVIDER=socketio
 NEXT_PUBLIC_SIGNALING_URL=http://localhost:3000
 NEXT_PUBLIC_STUN_URLS=stun:stun.l.google.com:19302,stun:global.stun.twilio.com:3478
 NEXT_PUBLIC_TURN_URL=
@@ -35,6 +36,8 @@ MINECHAT_MAX_IV_LENGTH=128
 
 NEXT_PUBLIC_SUPABASE_URL=https://eyabncxczatxdaiqawyf.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=你的 Supabase anon key
+NEXT_PUBLIC_SUPABASE_CHANNEL_PREFIX=minechat
+NEXT_PUBLIC_SUPABASE_MAX_ROOM_SIZE=5
 ```
 
 ## Supabase 填哪里
@@ -44,15 +47,25 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=你的 Supabase anon key
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 
-注意：
+现在已经支持两种实时通道：
 
-- 当前版本运行时仍然使用 `Socket.io` 作为信令和房间控制
-- Supabase 变量现在只是预留位，方便后续切换到 Supabase Realtime 或数据库化方案
+- `NEXT_PUBLIC_SIGNALING_PROVIDER=socketio`
+  - 使用当前 Node + Socket.io 服务
+- `NEXT_PUBLIC_SIGNALING_PROVIDER=supabase`
+  - 使用 Supabase Realtime 作为聊天、Presence 和 WebRTC 信令通道
+
+说明：
+
+- Supabase 模式下，频道名会基于 `Room ID + 房间密码` 做摘要，所以密码不同的用户不会进入同一 Realtime 频道
+- Supabase 模式下的 5 人上限是客户端 Presence 的“尽力限制”，不是服务端强约束
+- 如果你需要强约束的人数限制和权限控制，仍然建议保留当前 Socket.io 后端或再加数据库/Edge Functions
 
 ## WebRTC 联网变量
 
 - `NEXT_PUBLIC_SIGNALING_URL`
   - 前端连接哪个信令服务器，默认 `http://localhost:3000`
+- `NEXT_PUBLIC_SIGNALING_PROVIDER`
+  - 选择实时通道实现，`socketio` 或 `supabase`
 - `NEXT_PUBLIC_STUN_URLS`
   - WebRTC 的 STUN 地址列表，多个值用逗号分隔
 - `NEXT_PUBLIC_TURN_URL`
@@ -61,6 +74,10 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=你的 Supabase anon key
   - TURN 用户名
 - `NEXT_PUBLIC_TURN_CREDENTIAL`
   - TURN 密码
+- `NEXT_PUBLIC_SUPABASE_CHANNEL_PREFIX`
+  - Supabase Realtime 频道名前缀
+- `NEXT_PUBLIC_SUPABASE_MAX_ROOM_SIZE`
+  - Supabase Realtime 模式下的客户端房间人数上限
 
 ## 后端变量
 
@@ -121,4 +138,4 @@ npm run build
 - 最后一人离开后房间自动销毁
 - 不配置 TURN 时，复杂网络环境下的 WebRTC 连接成功率会下降
 - 当前版本还没有切换到 Supabase Realtime 后端
-
+- 当前版本已经支持切换到 Supabase Realtime 信令，但严格权限控制仍以 Socket.io 模式更稳

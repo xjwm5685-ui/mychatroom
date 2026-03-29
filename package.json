@@ -10,6 +10,7 @@
     "test": "node --test --test-isolation=none"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.56.0",
     "clsx": "^2.1.1",
     "cross-env": "^7.0.3",
     "framer-motion": "^12.9.4",
