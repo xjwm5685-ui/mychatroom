@@ -24,6 +24,7 @@ import {
   encryptBytes,
   encryptText
 } from "@/lib/client/crypto";
+import { getIceServers, getSignalingUrl } from "@/lib/client/runtime-config";
 import { formatClock, randomId } from "@/lib/utils";
 import type {
   EncryptedChatMessage,
@@ -175,7 +176,10 @@ export function RoomClient({ roomId }: { roomId: string }) {
 
     const peer = new Peer({
       initiator,
-      trickle: true
+      trickle: true,
+      config: {
+        iceServers: getIceServers()
+      }
     });
 
     peer.on("signal", (signal) => {
@@ -359,7 +363,8 @@ export function RoomClient({ roomId }: { roomId: string }) {
           return;
         }
 
-        const socket = io({
+        const socket = io(getSignalingUrl(), {
+          path: "/socket.io",
           transports: ["websocket"]
         });
 
@@ -397,6 +402,10 @@ export function RoomClient({ roomId }: { roomId: string }) {
 
         socket.on("disconnect", () => {
           setConnected(false);
+        });
+
+        socket.on("room:error", (payload: { message?: string }) => {
+          setRuntimeError(payload?.message || "房间服务返回了一个错误。");
         });
 
         socket.on("room:state", (nextRoom: { members: RoomMember[] } | null) => {
@@ -644,6 +653,7 @@ export function RoomClient({ roomId }: { roomId: string }) {
   };
 
   const leaveRoom = () => {
+    socketRef.current?.emit("room:leave");
     socketRef.current?.disconnect();
     router.push("/");
   };
